@@ -56,6 +56,14 @@ export function AddDishModal({
 
   if (!isOpen) return null;
 
+  const handleInputFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+    const el = e.currentTarget;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 180);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = name.trim();
@@ -77,7 +85,7 @@ export function AddDishModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-50 flex items-start pt-4 px-3 sm:items-center sm:p-4 justify-center bg-black/80 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -86,7 +94,7 @@ export function AddDishModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#13141B] border border-white/[0.12] shadow-2xl overflow-hidden animate-slide-up"
+        className="w-full sm:max-w-md max-h-[85dvh] overflow-y-auto rounded-3xl bg-[#13141B] border border-white/[0.12] shadow-2xl animate-slide-up"
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
@@ -117,6 +125,7 @@ export function AddDishModal({
               type="text"
               autoFocus
               value={name}
+              onFocus={handleInputFocus}
               onChange={(e) => {
                 setName(e.target.value);
                 if (error) setError(null);
@@ -207,6 +216,7 @@ export function AddDishModal({
                   min={1}
                   max={99}
                   value={portions}
+                  onFocus={handleInputFocus}
                   onChange={(e) => setPortions(Math.max(1, Number(e.target.value) || 1))}
                   aria-label="Точный остаток порций"
                   className="w-16 h-10 rounded-xl bg-[#0A0A0E] border border-white/[0.1] text-center text-sm font-bold text-white focus:outline-none focus:border-[#F4DF2E] tabular-nums"
@@ -228,6 +238,7 @@ export function AddDishModal({
               id="staff-name-input"
               type="text"
               value={staffName}
+              onFocus={handleInputFocus}
               onChange={(e) => setStaffName(e.target.value)}
               placeholder="Например: Шеф Андрей или Официант Катя"
               className="w-full h-11 rounded-2xl bg-[#0A0A0E] border border-white/[0.1] px-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#F4DF2E]/70"

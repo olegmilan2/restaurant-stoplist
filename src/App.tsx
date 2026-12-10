@@ -82,6 +82,8 @@ export function App() {
   const broadcastRef = useRef<BroadcastChannel | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   // Persist local state
   useEffect(() => {
@@ -185,7 +187,7 @@ export function App() {
     };
   }, [notifyStaffEvent]);
 
-  // Setup Supabase fetch & Realtime subscription when valid project URL is configured
+  // Setup Supabase fetch, Realtime subscription (public:stop_list), and 5s polling backup
   useEffect(() => {
     if (!supabase || !hasValidProjectUrl()) {
       setSyncMode('local');
@@ -195,7 +197,7 @@ export function App() {
     let active = true;
     const sb = supabase;
 
-    async function initSupabase() {
+    async function fetchStopList(isPoll: boolean) {
       const { data, error } = await sb
         .from('stop_list')
         .select('id, name, category, status, portions_left, updated_by, updated_at')
@@ -204,26 +206,65 @@ export function App() {
       if (!active) return;
 
       if (error) {
-        console.warn('Supabase fallback to local mode:', error.message);
+        if (!isPoll) {
+          console.warn('Supabase fallback to local mode:', error.message);
+        }
         setSyncMode('local');
         return;
       }
 
       setSyncMode('supabase');
-      if (Array.isArray(data)) {
-        setItems(data as StopListItem[]);
+      if (!Array.isArray(data)) return;
+
+      const nextRows = data as StopListItem[];
+      const prevMap = new Map(itemsRef.current.map((item) => [item.id, item]));
+
+      if (isPoll) {
+        for (const row of nextRows) {
+          const prev = prevMap.get(row.id);
+          const changed =
+            !prev ||
+            prev.updated_at !== row.updated_at ||
+            prev.status !== row.status ||
+            prev.portions_left !== row.portions_left ||
+            prev.name !== row.name;
+
+          if (changed && !recentLocalMutationsRef.current.has(row.id)) {
+            notifyStaffEvent(row, true);
+          }
+        }
+      }
+
+      const hasDiff =
+        nextRows.length !== itemsRef.current.length ||
+        nextRows.some((row) => {
+          const prev = prevMap.get(row.id);
+          return (
+            !prev ||
+            prev.updated_at !== row.updated_at ||
+            prev.status !== row.status ||
+            prev.portions_left !== row.portions_left ||
+            prev.name !== row.name ||
+            prev.category !== row.category ||
+            prev.updated_by !== row.updated_by
+          );
+        });
+
+      if (!isPoll || hasDiff) {
+        setItems(nextRows);
       }
     }
 
-    void initSupabase();
+    void fetchStopList(false);
 
     const channel = sb
-      .channel('stop_list_realtime')
+      .channel('public:stop_list')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'stop_list' },
         (payload) => {
           if (!active) return;
+
           if (payload.eventType === 'DELETE') {
             const oldId = (payload.old as { id?: string })?.id;
             if (oldId) {
@@ -232,27 +273,34 @@ export function App() {
             return;
           }
 
-          const row = payload.new as StopListItem | undefined;
-          if (!row?.id) return;
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const row = payload.new as StopListItem | undefined;
+            if (!row?.id) return;
 
-          const isLocalEcho = recentLocalMutationsRef.current.has(row.id);
-          setItems((prev) => {
-            const exists = prev.some((x) => x.id === row.id);
-            const updated = exists
-              ? prev.map((x) => (x.id === row.id ? row : x))
-              : [row, ...prev];
-            return updated.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-          });
+            const isLocalEcho = recentLocalMutationsRef.current.has(row.id);
+            setItems((prev) => {
+              const exists = prev.some((x) => x.id === row.id);
+              const updated = exists
+                ? prev.map((x) => (x.id === row.id ? row : x))
+                : [row, ...prev];
+              return updated.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+            });
 
-          if (!isLocalEcho) {
-            notifyStaffEvent(row, true);
+            if (!isLocalEcho) {
+              notifyStaffEvent(row, true);
+            }
           }
         }
       )
       .subscribe();
 
+    const pollTimer = window.setInterval(() => {
+      void fetchStopList(true);
+    }, 5000);
+
     return () => {
       active = false;
+      window.clearInterval(pollTimer);
       void sb.removeChannel(channel);
     };
   }, [notifyStaffEvent]);

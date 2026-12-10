@@ -4,15 +4,11 @@ import type { StopListItem } from '../types';
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? '';
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
 
-/**
- * Checks whether VITE_SUPABASE_URL points to an actual Supabase API project
- * (not the marketing homepage https://supabase.co).
- */
 export function hasValidProjectUrl(): boolean {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
   try {
-    const parsed = new URL(SUPABASE_URL);
-    return parsed.hostname !== 'supabase.co' && parsed.hostname !== 'www.supabase.co';
+    new URL(SUPABASE_URL);
+    return true;
   } catch {
     return false;
   }

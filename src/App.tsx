@@ -151,59 +151,68 @@ export function App() {
     const sb = supabase;
 
     async function fetchStopList(isPoll: boolean) {
-      const { data, error } = await sb
-        .from('stop_list')
-        .select('id, name, category, status, portions_left, updated_by, updated_at')
-        .order('updated_at', { ascending: false });
+      try {
+        const { data, error } = await sb
+          .from('stop_list')
+          .select('id, name, category, status, portions_left, updated_by, updated_at')
+          .order('updated_at', { ascending: false });
 
-      if (!active) return;
+        if (!active) return;
 
-      if (error) {
-        setSyncStatus('error');
-        setSyncError(`Ошибка подключения к Supabase (${SUPABASE_URL}): ${error.message}`);
-        return;
-      }
+        if (error) {
+          setSyncStatus('error');
+          setSyncError(`Ошибка подключения к Supabase (${SUPABASE_URL}): ${error.message}`);
+          return;
+        }
 
-      setSyncStatus('online');
-      setSyncError(null);
-      if (!Array.isArray(data)) return;
+        setSyncStatus('online');
+        setSyncError(null);
+        if (!Array.isArray(data)) return;
 
-      const nextRows = data as StopListItem[];
-      const prevMap = new Map(itemsRef.current.map((item) => [item.id, item]));
+        const nextRows = data as StopListItem[];
+        const prevMap = new Map(itemsRef.current.map((item) => [item.id, item]));
 
-      if (isPoll) {
-        for (const row of nextRows) {
-          const prev = prevMap.get(row.id);
-          const changed =
-            !prev ||
-            prev.updated_at !== row.updated_at ||
-            prev.status !== row.status ||
-            prev.portions_left !== row.portions_left ||
-            prev.name !== row.name;
+        if (isPoll) {
+          for (const row of nextRows) {
+            const prev = prevMap.get(row.id);
+            const changed =
+              !prev ||
+              prev.updated_at !== row.updated_at ||
+              prev.status !== row.status ||
+              prev.portions_left !== row.portions_left ||
+              prev.name !== row.name;
 
-          if (changed && !recentLocalMutationsRef.current.has(row.id)) {
-            notifyStaffEvent(row, true);
+            if (changed && !recentLocalMutationsRef.current.has(row.id)) {
+              notifyStaffEvent(row, true);
+            }
           }
         }
-      }
 
-      const hasDiff =
-        nextRows.length !== itemsRef.current.length ||
-        nextRows.some((row) => {
-          const prev = prevMap.get(row.id);
-          return (
-            !prev ||
-            prev.updated_at !== row.updated_at ||
-            prev.status !== row.status ||
-            prev.portions_left !== row.portions_left ||
-            prev.name !== row.name ||
-            prev.category !== row.category ||
-            prev.updated_by !== row.updated_by
-          );
-        });
+        const hasDiff =
+          nextRows.length !== itemsRef.current.length ||
+          nextRows.some((row) => {
+            const prev = prevMap.get(row.id);
+            return (
+              !prev ||
+              prev.updated_at !== row.updated_at ||
+              prev.status !== row.status ||
+              prev.portions_left !== row.portions_left ||
+              prev.name !== row.name ||
+              prev.category !== row.category ||
+              prev.updated_by !== row.updated_by
+            );
+          });
 
-      if (!isPoll || hasDiff) {
-        setItems(nextRows);
+        if (!isPoll || hasDiff) {
+          setItems(nextRows);
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Сетевая ошибка / CORS';
+        setSyncStatus('error');
+        setSyncError(
+          `Не удалось подключиться к ${SUPABASE_URL}: ${msg}. Укажите URL вашего проекта вида https://<id>.supabase.co.`
+        );
       }
     }
 

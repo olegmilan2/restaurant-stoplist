@@ -1,8 +1,10 @@
-import { Bell, BellRing, Volume2, VolumeX, CheckCircle2, Wifi, HardDrive } from 'lucide-react';
+import { Bell, BellRing, Volume2, VolumeX, CheckCircle2, Wifi, WifiOff, Loader2 } from 'lucide-react';
 import type { NotificationState } from '../lib/notifications';
 
+export type SyncStatus = 'connecting' | 'online' | 'error';
+
 interface HeaderProps {
-  syncMode: 'supabase' | 'local';
+  syncStatus: SyncStatus;
   soundEnabled: boolean;
   onToggleSound: () => void;
   notifState: NotificationState;
@@ -12,7 +14,7 @@ interface HeaderProps {
 }
 
 export function Header({
-  syncMode,
+  syncStatus,
   soundEnabled,
   onToggleSound,
   notifState,
@@ -36,26 +38,36 @@ export function Header({
                 Стоп-лист
               </h1>
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide shrink-0 border ${
-                  syncMode === 'supabase'
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                    : 'bg-[#F4DF2E]/15 text-[#F4DF2E] border-[#F4DF2E]/35'
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide shrink-0 border ${
+                  syncStatus === 'online'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : syncStatus === 'connecting'
+                    ? 'bg-[#F4DF2E]/15 text-[#F4DF2E] border-[#F4DF2E]/35'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
                 }`}
                 title={
-                  syncMode === 'supabase'
-                    ? 'Синхронизация Supabase Realtime активна'
-                    : 'Локальный режим (синхронизация между вкладками + localStorage)'
+                  syncStatus === 'online'
+                    ? 'Подключено к Supabase Realtime'
+                    : syncStatus === 'connecting'
+                    ? 'Подключение к Supabase…'
+                    : 'Ошибка подключения к Supabase'
                 }
               >
-                {syncMode === 'supabase' ? (
+                {syncStatus === 'online' ? (
                   <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                     <Wifi className="w-2.5 h-2.5" />
-                    <span>Live</span>
+                    <span>ОНЛАЙН</span>
+                  </>
+                ) : syncStatus === 'connecting' ? (
+                  <>
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    <span>ПОДКЛЮЧЕНИЕ</span>
                   </>
                 ) : (
                   <>
-                    <HardDrive className="w-2.5 h-2.5" />
-                    <span>Локально</span>
+                    <WifiOff className="w-2.5 h-2.5" />
+                    <span>ОШИБКА БД</span>
                   </>
                 )}
               </span>

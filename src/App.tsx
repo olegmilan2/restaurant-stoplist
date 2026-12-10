@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, X, User } from 'lucide-react';
+import { Plus, Search, X, User, AlertTriangle } from 'lucide-react';
 import type {
   FilterTab,
   ShiftLogEntry,
@@ -8,13 +8,11 @@ import type {
   StopStatus,
 } from './types';
 import {
-  getInitialLocalItems,
-  hasValidProjectUrl,
-  LOCAL_STORAGE_ITEMS_KEY,
   LOCAL_STORAGE_LOG_KEY,
   SOUND_ENABLED_KEY,
   STAFF_NAME_KEY,
   supabase,
+  SUPABASE_URL,
 } from './lib/supabase';
 import { playAlertSound, unlockAudio } from './lib/sound';
 import {
@@ -23,7 +21,7 @@ import {
   showSystemNotification,
   type NotificationState,
 } from './lib/notifications';
-import { Header } from './components/Header';
+import { Header, type SyncStatus } from './components/Header';
 import { DishCard } from './components/DishCard';
 import { AddDishModal } from './components/AddDishModal';
 import { ShiftLogSheet } from './components/ShiftLogSheet';
@@ -56,10 +54,13 @@ function loadShiftLog(): ShiftLogEntry[] {
 }
 
 export function App() {
-  const [items, setItems] = useState<StopListItem[]>(() => getInitialLocalItems());
+  const [items, setItems] = useState<StopListItem[]>([]);
   const [shiftLog, setShiftLog] = useState<ShiftLogEntry[]>(() => loadShiftLog());
-  const [syncMode, setSyncMode] = useState<'supabase' | 'local'>(() =>
-    hasValidProjectUrl() ? 'supabase' : 'local'
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    supabase ? 'connecting' : 'error'
+  );
+  const [syncError, setSyncError] = useState<string | null>(() =>
+    supabase ? null : 'Не заданы VITE_SUPABASE_URL или VITE_SUPABASE_ANON_KEY'
   );
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
@@ -77,22 +78,11 @@ export function App() {
   );
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
-  const clientIdRef = useRef<string>(`client-${Math.random().toString(36).slice(2, 9)}`);
   const recentLocalMutationsRef = useRef<Set<string>>(new Set());
-  const broadcastRef = useRef<BroadcastChannel | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
   const itemsRef = useRef(items);
   itemsRef.current = items;
-
-  // Persist local state
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_ITEMS_KEY, JSON.stringify(items));
-    } catch {
-      // ignore
-    }
-  }, [items]);
 
   useEffect(() => {
     try {
@@ -116,81 +106,44 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const notifyStaffEvent = useCallback(
-    (item: StopListItem, isRemote: boolean) => {
-      const summary = describeStatus(item.status, item.portions_left);
-      const logEntry: ShiftLogEntry = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        dishId: item.id,
-        dishName: item.name,
-        category: item.category,
+  const notifyStaffEvent = useCallback((item: StopListItem, isRemote: boolean) => {
+    const summary = describeStatus(item.status, item.portions_left);
+    const logEntry: ShiftLogEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dishId: item.id,
+      dishName: item.name,
+      category: item.category,
+      status: item.status,
+      portionsLeft: item.portions_left,
+      updatedBy: item.updated_by || 'Персонал',
+      summary,
+      timestamp: item.updated_at || new Date().toISOString(),
+      read: !isRemote,
+    };
+
+    setShiftLog((prev) => [logEntry, ...prev].slice(0, 80));
+
+    if (isRemote) {
+      if (soundEnabledRef.current) {
+        playAlertSound(item.status);
+      }
+      const title = `${summary}: ${item.name}`;
+      const subtitle = `${item.category} • Обновил: ${item.updated_by || 'Сотрудник'}`;
+      setToast({
+        id: Date.now(),
+        title,
+        subtitle,
         status: item.status,
-        portionsLeft: item.portions_left,
-        updatedBy: item.updated_by || 'Персонал',
-        summary,
-        timestamp: item.updated_at || new Date().toISOString(),
-        read: !isRemote,
-      };
+      });
+      void showSystemNotification(title, subtitle);
+    }
+  }, []);
 
-      setShiftLog((prev) => [logEntry, ...prev].slice(0, 80));
-
-      if (isRemote) {
-        if (soundEnabledRef.current) {
-          playAlertSound(item.status);
-        }
-        const title = `${summary}: ${item.name}`;
-        const subtitle = `${item.category} • Обновил: ${item.updated_by || 'Сотрудник'}`;
-        setToast({
-          id: Date.now(),
-          title,
-          subtitle,
-          status: item.status,
-        });
-        void showSystemNotification(title, subtitle);
-      }
-    },
-    []
-  );
-
-  // Setup BroadcastChannel for instant multi-tab sync in local mode
+  // Strict Supabase sync: initial fetch + Realtime (public:stop_list) + 3-second polling
   useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return;
-    const channel = new BroadcastChannel('public_stoplist_sync');
-    broadcastRef.current = channel;
-
-    channel.onmessage = (event) => {
-      const msg = event.data as {
-        senderId?: string;
-        type?: 'upsert' | 'delete';
-        item?: StopListItem;
-        id?: string;
-      };
-      if (!msg || msg.senderId === clientIdRef.current) return;
-
-      if (msg.type === 'upsert' && msg.item) {
-        const incoming = msg.item;
-        setItems((prev) => {
-          const exists = prev.some((x) => x.id === incoming.id);
-          return exists
-            ? prev.map((x) => (x.id === incoming.id ? incoming : x))
-            : [incoming, ...prev];
-        });
-        notifyStaffEvent(incoming, true);
-      } else if (msg.type === 'delete' && msg.id) {
-        setItems((prev) => prev.filter((x) => x.id !== msg.id));
-      }
-    };
-
-    return () => {
-      channel.close();
-      broadcastRef.current = null;
-    };
-  }, [notifyStaffEvent]);
-
-  // Setup Supabase fetch, Realtime subscription (public:stop_list), and 5s polling backup
-  useEffect(() => {
-    if (!supabase || !hasValidProjectUrl()) {
-      setSyncMode('local');
+    if (!supabase) {
+      setSyncStatus('error');
+      setSyncError('Не заданы переменные VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY');
       return;
     }
 
@@ -206,14 +159,13 @@ export function App() {
       if (!active) return;
 
       if (error) {
-        if (!isPoll) {
-          console.warn('Supabase fallback to local mode:', error.message);
-        }
-        setSyncMode('local');
+        setSyncStatus('error');
+        setSyncError(`Ошибка подключения к Supabase (${SUPABASE_URL}): ${error.message}`);
         return;
       }
 
-      setSyncMode('supabase');
+      setSyncStatus('online');
+      setSyncError(null);
       if (!Array.isArray(data)) return;
 
       const nextRows = data as StopListItem[];
@@ -292,11 +244,16 @@ export function App() {
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (!active) return;
+        if (status === 'SUBSCRIBED') {
+          setSyncStatus((prev) => (prev === 'error' ? prev : 'online'));
+        }
+      });
 
     const pollTimer = window.setInterval(() => {
       void fetchStopList(true);
-    }, 5000);
+    }, 3000);
 
     return () => {
       active = false;
@@ -315,15 +272,36 @@ export function App() {
   const persistUpsert = useCallback(
     async (item: StopListItem) => {
       unlockAudio();
+      if (!supabase) {
+        setSyncStatus('error');
+        setSyncError('Supabase клиент не инициализирован');
+        return;
+      }
+
       markLocalMutation(item.id);
+      const prevItems = itemsRef.current;
 
       setItems((prev) => {
         const exists = prev.some((x) => x.id === item.id);
-        return exists
-          ? prev.map((x) => (x.id === item.id ? item : x))
-          : [item, ...prev];
+        return exists ? prev.map((x) => (x.id === item.id ? item : x)) : [item, ...prev];
       });
 
+      const { error } = await supabase.from('stop_list').upsert(item);
+      if (error) {
+        setItems(prevItems);
+        setSyncStatus('error');
+        setSyncError(`Ошибка записи в Supabase: ${error.message}`);
+        setToast({
+          id: Date.now(),
+          title: 'Не удалось сохранить в Supabase',
+          subtitle: error.message,
+          status: 'out',
+        });
+        return;
+      }
+
+      setSyncStatus('online');
+      setSyncError(null);
       if (soundEnabledRef.current) {
         playAlertSound(item.status);
       }
@@ -334,21 +312,8 @@ export function App() {
         subtitle: `Обновил: ${item.updated_by}`,
         status: item.status,
       });
-
-      broadcastRef.current?.postMessage({
-        senderId: clientIdRef.current,
-        type: 'upsert',
-        item,
-      });
-
-      if (supabase && syncMode === 'supabase') {
-        const { error } = await supabase.from('stop_list').upsert(item);
-        if (error) {
-          console.warn('Supabase upsert error:', error.message);
-        }
-      }
     },
-    [notifyStaffEvent, syncMode]
+    [notifyStaffEvent]
   );
 
   const handleAddDish = ({
@@ -429,14 +394,16 @@ export function App() {
   };
 
   const handleDelete = async (item: StopListItem) => {
+    if (!supabase) return;
+    markLocalMutation(item.id);
+    const prevItems = itemsRef.current;
     setItems((prev) => prev.filter((x) => x.id !== item.id));
-    broadcastRef.current?.postMessage({
-      senderId: clientIdRef.current,
-      type: 'delete',
-      id: item.id,
-    });
-    if (supabase && syncMode === 'supabase') {
-      await supabase.from('stop_list').delete().eq('id', item.id);
+
+    const { error } = await supabase.from('stop_list').delete().eq('id', item.id);
+    if (error) {
+      setItems(prevItems);
+      setSyncStatus('error');
+      setSyncError(`Ошибка удаления из Supabase: ${error.message}`);
     }
   };
 
@@ -512,7 +479,7 @@ export function App() {
       />
 
       <Header
-        syncMode={syncMode}
+        syncStatus={syncStatus}
         soundEnabled={soundEnabled}
         onToggleSound={handleToggleSound}
         notifState={notifState}
@@ -522,6 +489,16 @@ export function App() {
       />
 
       <main className="relative z-10 max-w-3xl mx-auto px-3.5 sm:px-5 pt-4 pb-28 sm:pb-12 space-y-4">
+        {syncError && (
+          <div className="rounded-2xl bg-rose-950/60 border border-rose-500/40 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-bold">Нет связи с таблицей stop_list в Supabase</p>
+              <p className="text-rose-200/80 mt-0.5 break-words">{syncError}</p>
+            </div>
+          </div>
+        )}
+
         {/* Staff Identity + Primary Add CTA */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
           <div className="flex items-center gap-2 flex-1 h-12 px-3.5 rounded-2xl bg-[#13141A] border border-white/[0.08]">
@@ -573,7 +550,7 @@ export function App() {
           )}
         </div>
 
-        {/* Filter Tabs (Horizontally scrollable on narrow iPhone screens) */}
+        {/* Filter Tabs */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
           {FILTER_TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -605,9 +582,15 @@ export function App() {
         {/* Stop List Cards */}
         {filteredItems.length === 0 ? (
           <div className="rounded-3xl bg-[#13141A] border border-white/[0.07] px-6 py-14 text-center">
-            <p className="text-base font-bold text-white">Позиции не найдены</p>
+            <p className="text-base font-bold text-white">
+              {syncStatus === 'connecting'
+                ? 'Загрузка стоп-листа из Supabase…'
+                : 'Позиции не найдены'}
+            </p>
             <p className="text-sm text-zinc-400 mt-1">
-              Измените фильтр или добавьте новое блюдо в стоп-лист
+              {syncStatus === 'online'
+                ? 'Добавьте первое блюдо в стоп-лист или измените фильтр'
+                : 'Проверьте подключение к Supabase'}
             </p>
           </div>
         ) : (
